@@ -368,7 +368,8 @@ the app found.
   Termux:X11 desktop. An Intel Mac with Intel Iris Plus Graphics (macOS 26): the installer, the
   app window, and CPU and Metal GPU training, from pre-training to calibration.
 - **In CI, on every push**: the installer and the unit tests on Ubuntu (x86-64) and on Apple
-  silicon and Intel Macs, in GitHub-hosted virtual machines (`.github/workflows/tests.yml`).
+  silicon and Intel Macs, in GitHub-hosted virtual machines (`.github/workflows/tests.yml`). Their
+  virtual GPU has no MPS, so the Mac GPU tests there train through tinygrad on Metal.
 - **With unit tests that imitate the system**: macOS (folders, memory, GPU choice, window, Finder)
   and WSL (the Windows Downloads folder, File Explorer, the Edge window).
 - **Not yet on real hardware**: Apple silicon Macs, Windows with WSL2, x86-64 Ubuntu and Debian,
