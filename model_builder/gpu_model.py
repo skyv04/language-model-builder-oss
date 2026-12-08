@@ -1,4 +1,4 @@
-"""Train model.GPT on a Vulkan GPU through tinygrad, with the same math as the torch reference.
+"""Train model.GPT on a Vulkan or Metal GPU through tinygrad, with the same math as the torch reference.
 
 ``GpuTrainer`` mirrors ``model.GPT`` (tied embeddings, tanh GELU, pre-LayerNorm blocks), the
 masked mean cross-entropy, global gradient-norm clipping and ``torch.optim.AdamW`` including
@@ -20,7 +20,7 @@ DEVICE = "WEBGPU"
 IGNORE_INDEX = -100
 CLIP_NORM = 1.0
 LN_EPS = 1e-5
-MAX_KERNEL_BUFFERS = 32  # WebGPU's default of 8 splits fused kernels; the Vulkan adapter allows far more
+MAX_KERNEL_BUFFERS = 32  # WebGPU's default of 8 splits fused kernels; _context() caps it at the adapter's limit (31 on Metal)
 EMBEDDING = "tok_emb.weight"
 # The tied embedding/output matrix gets zero rows up to a multiple of this on the GPU: tinygrad
 # cannot tile a prime vocabulary (50261 made single kernels run for seconds).  Padded logits
@@ -51,12 +51,14 @@ def gpu_available() -> dict | None:
 
 
 def _context():
+    from tinygrad import Device
     from tinygrad.helpers import PARALLEL, Context
 
     # SPLIT_REDUCEOP=0: tinygrad's automatic two-kernel split of long reductions turned the
     # vocabulary-length matmul of the logits backward into a 4x slower strided kernel; the only
     # long full reductions left (gradient norms) are split explicitly in ``_square_sum``.
-    return Context(DEV=DEVICE, MAX_KERNEL_BUFFERS=MAX_KERNEL_BUFFERS, SPLIT_REDUCEOP=0,
+    buffers = min(MAX_KERNEL_BUFFERS, Device[DEVICE].gpu.limits["max-storage-buffers-per-shader-stage"])
+    return Context(DEV=DEVICE, MAX_KERNEL_BUFFERS=buffers, SPLIT_REDUCEOP=0,
                    PARALLEL=min(PARALLEL.value, COMPILE_WORKERS))
 
 

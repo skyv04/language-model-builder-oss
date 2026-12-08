@@ -21,7 +21,7 @@ import uuid
 from copy import deepcopy
 from pathlib import Path
 
-from . import paths, system
+from . import devices, paths, system
 from .config import LIMITS, ModelConfig
 
 STAGES = ("pretrain", "sft", "dpo")
@@ -287,7 +287,7 @@ class Project:
         warning = memory_warning(memory, batch)
         entry = (read_json(self.folder / "calibration.json") or {}).get(calibration_key(self)) or {}
         results = entry.get("results", {})
-        step_seconds = {device: (results.get(device) or {}).get("step_seconds") for device in ("cpu", "vulkan", "cuda", "mps")}
+        step_seconds = {device: (results.get(device) or {}).get("step_seconds") for device in devices.DEVICE_IDS}
         measured = {device: seconds for device, seconds in step_seconds.items() if seconds}
         auto = min(measured, key=measured.get) if measured else "cpu"
         return {

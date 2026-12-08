@@ -45,7 +45,7 @@ STATIC_TYPES = {
 }
 DEFAULT_SETTINGS = {"device": "auto", "reading_pane": False, "completed": [], "last_page": "welcome",
                     "sidebar_hidden": False, "keep_training": True}
-DEVICE_CHOICES = ("auto", "cpu", "vulkan", "cuda", "mps")
+DEVICE_CHOICES = ("auto", *devices.DEVICE_IDS)
 BALLOT_PROMPTS = [
     "What makes someone a good friend?", "Describe a rainy afternoon in two sentences.", "How do plants drink water?",
     "Tell me something surprising about the Moon.", "What is a simple way to remember new words?",
@@ -401,7 +401,7 @@ class JobManager:
                     raise conflict("That dataset is still downloading. Wait for the download to finish first.")
             setting = self.app.settings.public()["device"]
             device = devices.resolve(setting, project.estimates())
-            if kind == "dpo" and device == "vulkan":
+            if kind == "dpo" and device in devices.WEBGPU_IDS:
                 device = "cpu"
             stage = kind if kind in STAGES else "calibrate"
             folder = project.run_dir(stage)

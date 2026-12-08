@@ -1,0 +1,60 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu (x86-64)
+            runner: ubuntu-latest
+            locale: C.UTF-8
+          - name: macOS (Apple silicon)
+            runner: macos-latest
+            locale: en_US.UTF-8
+          - name: macOS (Intel)
+            runner: macos-26-intel
+            locale: en_US.UTF-8
+    env:
+      LC_ALL: ${{ matrix.locale }}  # a UTF-8 terminal, as on a desktop
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: "3.12"  # the newest Python that PyTorch 2.2, the last release for Intel Macs, supports
+
+      - name: Install
+        env:
+          LMB_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: /bin/bash install.sh  # the system bash, as users run it (3.2 on macOS)
+
+      - name: Check the installed app
+        timeout-minutes: 5
+        run: |
+          ~/.local/bin/language-model-builder doctor
+          ~/.local/bin/language-model-builder probe-gpu --train
+          if [ "$RUNNER_OS" = macOS ]; then plutil -lint ~/Applications/"Language Model Builder.app"/Contents/Info.plist; fi
+
+      - name: Unit tests
+        timeout-minutes: 20
+        env:
+          LMB_TEST_GPU: "1"  # the GPU tests run where the runner has a usable GPU and skip elsewhere
+        run: .venv/bin/python -m unittest discover -s tests -t . -v

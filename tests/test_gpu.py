@@ -1,6 +1,7 @@
-"""Vulkan GPU trainer (tinygrad + wgpu) parity with the torch reference.
+"""GPU training: the tinygrad trainer (Vulkan, or Metal on macOS) against the torch reference, and
+the app's worker jobs on each GPU it finds (CUDA, Metal or Vulkan).
 
-Needs a physical GPU adapter; run with ``LMB_TEST_GPU=1``.  The vocabulary (203) is deliberately
+Needs a GPU; run with ``LMB_TEST_GPU=1``.  The vocabulary (203) is deliberately
 not a multiple of the GPU's padding granularity, and the batch repeats tokens, so the padded
 output projection and the distinct-token embedding backward are both exercised.
 """
@@ -8,7 +9,11 @@ output projection and the distinct-token embedding backward are both exercised.
 from __future__ import annotations
 
 import copy
+import importlib.util
+import json
 import os
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -16,8 +21,10 @@ import numpy as np
 import torch
 
 from model_builder.model import GPT, ModelConfig, make_optimizer
+from tests.support import isolated_environment, tiny_project
 
 GPU_TESTS = os.environ.get("LMB_TEST_GPU") == "1"
+GPU_RUNTIME_INSTALLED = all(importlib.util.find_spec(name) is not None for name in ("tinygrad", "wgpu"))
 CONFIG = dict(vocab_size=203, context=16, width=32, blocks=2, heads=2)
 BATCH, LENGTH = 3, 16
 LEARNING_RATES = (3e-3, 1e-2, 5e-3, 2e-3)
@@ -69,7 +76,33 @@ def _assert_models_close(test: unittest.TestCase, actual: GPT, reference: GPT, r
         test.assertFalse(bool(wrong.any()), f"{name}: {int(wrong.sum())} elements, max error {float(error[wrong].max()) if wrong.any() else 0:.3g}")
 
 
-@unittest.skipUnless(GPU_TESTS, "set LMB_TEST_GPU=1 to run the Vulkan GPU tests")
+@unittest.skipUnless(GPU_RUNTIME_INSTALLED, "needs the gpu extra (tinygrad + wgpu)")
+class WebGpuRuntimeTests(unittest.TestCase):
+    def test_backend_follows_the_platform_and_preserves_overrides(self) -> None:
+        from model_builder import gpu_runtime
+
+        for platform, expected in (("darwin", "Metal"), ("linux", "Vulkan")):
+            with self.subTest(platform=platform), mock.patch.object(sys, "platform", platform), \
+                    mock.patch.dict(os.environ, {}, clear=True):
+                gpu_runtime.configure_backend()
+                self.assertEqual(os.environ["WGPU_BACKEND_TYPE"], expected)
+                os.environ["WGPU_BACKEND_TYPE"] = "custom"
+                gpu_runtime.configure_backend()
+                self.assertEqual(os.environ["WGPU_BACKEND_TYPE"], "custom")
+
+    def test_fusion_respects_the_adapters_storage_buffer_limit(self) -> None:
+        from tinygrad.helpers import MAX_KERNEL_BUFFERS
+
+        from model_builder import gpu_model
+
+        for limit in (16, 31, 64):
+            device = mock.Mock()
+            device.gpu.limits = {"max-storage-buffers-per-shader-stage": limit}
+            with self.subTest(limit=limit), mock.patch("tinygrad.Device", {"WEBGPU": device}), gpu_model._context():
+                self.assertEqual(MAX_KERNEL_BUFFERS.value, min(32, limit))
+
+
+@unittest.skipUnless(GPU_TESTS, "set LMB_TEST_GPU=1 to run the GPU tests")
 class GpuTrainerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -208,6 +241,61 @@ class GpuTrainerTests(unittest.TestCase):
         tokens, targets = _batch(40)
         self.assertEqual(trainer.train_step(tokens, np.full_like(targets, -100), 1e-3), 0.0)
         self.assertTrue(np.isfinite(trainer.eval_loss(tokens, targets)))
+
+
+@unittest.skipUnless(GPU_TESTS, "set LMB_TEST_GPU=1 to run the GPU tests")
+class GpuWorkerTests(unittest.TestCase):
+    """Worker jobs on each GPU the app finds, started as the app starts them: pre-training, a resume
+    on the CPU, fine-tuning, preference tuning and calibration."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from model_builder import devices
+
+        with mock.patch.dict(os.environ, LMB_DISABLE_WEBGPU="0", LMB_DISABLE_VULKAN="0"):
+            cls.gpus = [entry["id"] for entry in devices._gpu_entries(devices.probe_here())]
+        if not cls.gpus:
+            raise unittest.SkipTest("no GPU found")
+
+    def test_jobs_run_on_each_gpu(self) -> None:
+        for device in self.gpus:
+            with self.subTest(device=device):
+                environment = isolated_environment(f"lmb-test-{device}-").start()
+                try:
+                    self._run_jobs(device)
+                finally:
+                    environment.stop()
+
+    def _run_jobs(self, device: str) -> None:
+        from model_builder import devices
+        from model_builder import project as projects
+        from model_builder.training import TORCH_GPUS
+
+        project = tiny_project(f"Jobs on {device}", steps=4)
+
+        def run_job(kind: str, selected: str = device, *extra: str) -> dict:
+            command = [sys.executable, "-m", "model_builder", "worker", "--project", project.id,
+                       "--kind", kind, "--device", selected, "--job", f"test-{kind}", *extra]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=300, env=devices.engine_env())
+            self.assertEqual(result.returncode, 0, result.stderr[-4000:])
+            status = json.loads((project.run_dir(kind) / "status.json").read_text())
+            self.assertEqual(status["state"], "complete", status.get("error"))
+            return status
+
+        self.assertEqual(run_job("pretrain")["device"], device)
+        self.assertTrue((project.run_dir("pretrain") / "samples.jsonl").read_text().strip())
+        project.update({"recipes": {"pretrain": {"steps": 6}}})
+        self.assertEqual(run_job("pretrain", "cpu")["device"], "cpu")  # a GPU checkpoint resumes on the CPU
+        self.assertEqual(project.stage_info("pretrain")["step"], 6)
+        self.assertEqual(run_job("sft")["device"], device)
+        for index in range(4):
+            projects.add_preference(project, f"Question {index}?", f"A kind answer {index}.", f"No {index}.")
+        self.assertEqual(run_job("dpo")["device"], device if device in TORCH_GPUS else "cpu")
+        results = run_job("calibrate", "cpu", "--devices", f"cpu,{device}")["results"]
+        self.assertGreater(results[device].get("step_seconds", 0), 0, results)
+        estimates = project.estimates()
+        self.assertGreater(estimates["step_seconds"][device], 0)
+        self.assertIn(estimates["auto_device"], ("cpu", device))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""tinygrad WGSL execution through wgpu-native (Vulkan), including Linux/aarch64 wheels.
+"""tinygrad WGSL execution through wgpu-native (Metal or Vulkan), including Linux/aarch64 wheels.
 
 The stock tinygrad WebGPU runtime loads Dawn. This adapter instead drives the public
 wgpu-py API, so ARM64 Linux does not need a local Chromium/Dawn build. Tensor
@@ -54,10 +54,10 @@ STAGING_SIZE = 4 << 20
 _BINDING = re.compile(r"@binding\((\d+)\)\s*var<(storage|uniform)")
 
 
-def configure_vulkan() -> None:
+def configure_backend() -> None:
     if DRIVER_MANIFEST.is_file() and not (os.environ.get("VK_DRIVER_FILES") or os.environ.get("VK_ICD_FILENAMES")):
         os.environ["VK_DRIVER_FILES"] = str(DRIVER_MANIFEST)
-    os.environ.setdefault("WGPU_BACKEND_TYPE", "Vulkan")
+    os.environ.setdefault("WGPU_BACKEND_TYPE", "Metal" if sys.platform == "darwin" else "Vulkan")
 
 
 def _round4(size: int) -> int:
@@ -94,7 +94,7 @@ def is_physical_adapter(info: dict) -> bool:
 
 def request_adapter():
     """The high-performance adapter and its info; raises for software (CPU) adapters."""
-    configure_vulkan()
+    configure_backend()
     adapter = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
     info = dict(adapter.info)
     if not is_physical_adapter(info):

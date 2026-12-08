@@ -3,7 +3,7 @@
 # Works on Linux (Debian, Ubuntu and others, including WSL on Windows and PRoot on Android) and macOS.
 #
 #   bash install.sh              install; pick GPU support automatically; add the app to your menu or ~/Applications
-#   bash install.sh --gpu        Linux: also install the Vulkan GPU backend when no Vulkan driver was detected
+#   bash install.sh --gpu        also install the tinygrad GPU backend (Vulkan, or Metal on macOS) when not detected
 #   bash install.sh --cpu-only   skip GPU backends
 #   bash install.sh --no-menu    skip the menu entry (Linux) or app (macOS), the icons and the command
 #   bash install.sh --uninstall  remove the menu entry or app, the icons and the command (your projects are kept)
@@ -185,7 +185,7 @@ if ! .venv/bin/python -c 'import torch' 2>/dev/null; then
     fi || torch_failed
 fi
 
-# ---- Vulkan GPU backend (tinygrad + wgpu) for Linux GPUs without CUDA ----
+# ---- tinygrad GPU backend (tinygrad + wgpu): Vulkan on Linux GPUs without CUDA, Metal on Macs without MPS ----
 vulkan_gpu() {
     # Distributions ship driver manifests for every GPU family, so also require a GPU we can open.
     local file node manifest=0
@@ -200,16 +200,21 @@ vulkan_gpu() {
     done
     return 1
 }
+mps_gpu() {  # the app's own check: a training step through PyTorch's Metal backend (MPS)
+    LMB_DISABLE_WEBGPU=1 .venv/bin/python -c \
+        'import sys; from model_builder.devices import probe_here; sys.exit(0 if probe_here()["mps"] else 1)' >/dev/null 2>&1
+}
 extra=""
 if [ "$os" = Darwin ]; then
-    if [ "$gpu" = yes ]; then note "Macs train on their GPU through PyTorch's Metal backend; nothing extra is needed."; fi
+    # MPS covers Apple silicon and AMD GPUs; Intel graphics, which it leaves out, train through tinygrad on Metal.
+    if [ "$gpu" = yes ] || { [ "$gpu" = auto ] && ! mps_gpu; }; then extra="[gpu]"; fi
 elif [ "$gpu" = yes ] || { [ "$gpu" = auto ] && [ "$cuda" -eq 0 ] && vulkan_gpu; }; then
     extra="[gpu]"
 fi
 
-say "Installing Language Model Builder${extra:+ with the Vulkan GPU backend}"
+say "Installing Language Model Builder${extra:+ with the tinygrad GPU backend}"
 "${pip[@]}" -e ".$extra"
-if [ -n "$extra" ]; then
+if [ -n "$extra" ] && [ "$os" = Linux ]; then
     .venv/bin/python tools/patch_tinygrad.py
 fi
 
@@ -344,11 +349,11 @@ if [ "$menu" -eq 1 ]; then
         note "Kept the existing $bin_dir/$app_id, which is not this app's link."
     fi
     if [ "$os" = Darwin ]; then
-        say "Done. Open “$app_name” from Launchpad, Spotlight or ~/Applications, or run: $launch"
+        say "Done. Open “${app_name}” from Launchpad, Spotlight or ~/Applications, or run: $launch"
     elif [ "$wsl" -eq 1 ] || [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
         say "Done. Start it with: $launch"
     else
-        say "Done. Open “$app_name” from your application menu, or run: $launch"
+        say "Done. Open “${app_name}” from your application menu, or run: $launch"
     fi
 else
     launch="$root/bin/$app_id"

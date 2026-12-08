@@ -15,17 +15,19 @@ def _doctor() -> int:
     from .app import find_chromium, local_typelib_dirs, webkit_python
     from .devices import in_proot
 
-    def package(name: str) -> str:
+    def package(name: str, optional: bool = False) -> str:
         try:
             return version(name)
         except PackageNotFoundError:
-            return "missing"
+            return "not installed (optional)" if optional else "missing"
 
     print(f"System        {system.os_label()} · {platform.machine()}")
     print(f"Python        {sys.version.split()[0]} ({sys.executable})")
-    extras = ("pywebview",) if system.is_macos() else ("tinygrad", "wgpu")
-    for name in ("torch", "numpy", "tokenizers", "safetensors", "pyarrow", *extras):
+    window = ("pywebview",) if system.is_macos() else ()
+    for name in ("torch", "numpy", "tokenizers", "safetensors", "pyarrow", *window):
         print(f"{name:<13} {package(name)}")
+    for name in ("tinygrad", "wgpu"):  # the GPU backend for GPUs PyTorch can't use
+        print(f"{name:<13} {package(name, optional=True)}")
     print(f"Data folder   {paths.data_dir()}")
     free = shutil.disk_usage(paths.data_dir()).free
     print(f"Free disk     {free / 1e9:.1f} GB")
@@ -55,6 +57,8 @@ def _doctor() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .devices import DEVICE_IDS, WEBGPU_IDS
+
     parser = argparse.ArgumentParser(
         prog="language-model-builder",
         description="Build a small language model from scratch, step by step "
@@ -75,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     worker = commands.add_parser("worker")  # started by the server
     worker.add_argument("--project", required=True)
     worker.add_argument("--kind", required=True, choices=("pretrain", "sft", "dpo", "calibrate"))
-    worker.add_argument("--device", default="cpu", choices=("cpu", "vulkan", "cuda", "mps"))
+    worker.add_argument("--device", default="cpu", choices=DEVICE_IDS)
     worker.add_argument("--job", required=True)
     worker.add_argument("--devices", default="cpu")
     args = parser.parse_args(argv)
@@ -105,13 +109,14 @@ def main(argv: list[str] | None = None) -> int:
         from .devices import probe_here
 
         result = probe_here()
-        if args.train and result.get("vulkan"):
+        tinygrad_gpu = next((device for device in WEBGPU_IDS if result.get(device)), None)
+        if args.train and tinygrad_gpu:
             try:
                 from .gpu_runtime import probe_training
 
-                result["vulkan_training"] = probe_training()
+                result[f"{tinygrad_gpu}_training"] = probe_training()
             except Exception as error:  # noqa: BLE001
-                result["vulkan_training"] = {"ok": False, "error": str(error)[:300]}
+                result[f"{tinygrad_gpu}_training"] = {"ok": False, "error": str(error)[:300]}
         print(json.dumps(result) if args.json else json.dumps(result, indent=2), flush=True)
         return 0
     if command == "doctor":

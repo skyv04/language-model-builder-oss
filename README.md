@@ -162,8 +162,10 @@ You need macOS 11 (Big Sur) or later, on Apple silicon or Intel.
   [pywebview](https://pywebview.flowrl.com)), and trains on the GPU through PyTorch's Metal (MPS)
   backend.
 - **Intel Macs**: PyTorch 2.2 is the last release for Intel Macs, so the installer uses it, with
-  Python 3.10–3.12. Models train on the CPU until **Calibrate** (on *Project setup*) measures the
-  GPU as faster.
+  Python 3.10–3.12. Its Metal backend works with AMD GPUs but leaves out Intel graphics, so for
+  those the installer adds tinygrad, which trains on the same GPU through Metal directly. Models
+  train on the CPU until **Calibrate** (on *Project setup*) measures the GPU as faster, or until
+  you choose **GPU** yourself.
 - To use the `language-model-builder` command in Terminal, add `~/.local/bin` to your `PATH`.
   The installer prints the line to add.
 - Opened from Launchpad, Spotlight or `~/Applications`, the app writes its log to
@@ -191,8 +193,8 @@ projects stay. To remove everything, also delete the data folder (see
 
 | Option | Effect |
 |---|---|
-| `--gpu` | Linux: install the Vulkan GPU backend even when no Vulkan driver was detected |
-| `--cpu-only` | skip the CUDA and Vulkan GPU backends |
+| `--gpu` | install the tinygrad GPU backend even when the installer finds no need for it: Vulkan on Linux, Metal on macOS |
+| `--cpu-only` | skip the CUDA and tinygrad (Vulkan, Metal) GPU backends |
 | `--no-menu` | skip the menu entry or Mac app, the icons and the command |
 | `--uninstall` | remove the menu entry or Mac app, the icons and the command |
 | `LMB_PYTHON=python3.12 bash install.sh` | build the environment with a specific Python |
@@ -257,7 +259,8 @@ The model loads with only `torch`, `safetensors` and `tokenizers` installed.
 | GPU | Systems | How it trains |
 |---|---|---|
 | NVIDIA | Linux, WSL2 | PyTorch with CUDA. The installer picks this build when `nvidia-smi` works. |
-| Apple silicon (and Intel Macs' GPUs) | macOS | PyTorch with Metal (MPS). Nothing extra to install. |
+| Apple silicon, and AMD GPUs in Intel Macs | macOS | PyTorch with Metal (MPS). Nothing extra to install. |
+| Intel graphics in Intel Macs | macOS | tinygrad generates WGSL kernels, and wgpu-native runs them on Metal. The installer adds both when MPS can't use the GPU. |
 | AMD, Intel, Arm Mali, Qualcomm Adreno | Linux, including PRoot on Android | tinygrad generates WGSL kernels, and wgpu-native runs them on Vulkan. |
 
 `language-model-builder doctor` shows what the app found: the window type, CPU, GPUs and backends.
@@ -267,6 +270,8 @@ The model loads with only `torch`, `safetensors` and `tokenizers` installed.
   ignored. On Android in PRoot, Adreno GPUs work through Mesa's Turnip driver built with KGSL
   support (`-Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl`); see
   [Android](#android-debian-in-proot).
+- **Metal through tinygrad** uses the same trainer as Vulkan: each job first compiles GPU kernels,
+  and preference tuning runs on the CPU (see below).
 - **Device choice**: the *Compute device* setting has Auto, CPU and GPU options. **Calibrate** on
   *Project setup* times training steps on every device for the current model shape. Auto then
   uses the fastest measured device. Until you calibrate, it uses CUDA or an Apple silicon GPU when
@@ -290,8 +295,9 @@ The model loads with only `torch`, `safetensors` and `tokenizers` installed.
   steps and 9,000–11,000 after that, and took 7 minutes 17 seconds. Logging the GPU during the next
   run showed why: under full load, Android lowered its clock cap from 1,100 to 578 MHz within about
   35 seconds. Even throttled, the GPU stayed well ahead of the CPU.
-- **Preference tuning (DPO)** runs on CUDA, Metal or the CPU. Sampling and chat run on the CPU,
-  which is quick at these model sizes and leaves the GPU free for training.
+- **Preference tuning (DPO)** runs on CUDA, MPS or the CPU; with a tinygrad GPU (Vulkan, or Metal
+  on an Intel Mac's graphics) it uses the CPU. Sampling and chat run on the CPU, which is quick at
+  these model sizes and leaves the GPU free for training.
 - CPU training leaves one or two cores free (set `LMB_THREADS` to choose the thread count) and runs
   at a lower priority, so the desktop stays responsive. The *Project setup* page warns when a shape
   and batch size would need more memory than the machine has free.
@@ -327,6 +333,8 @@ samples.
 | `LMB_DEBUG=1` | enable the web inspector in the app window |
 | `LMB_CHROMIUM_FLAGS` | extra flags for a Chromium app window |
 | `VK_DRIVER_FILES` | the Vulkan driver manifest to use |
+| `WGPU_BACKEND_TYPE` | the backend for tinygrad GPUs (default: Metal on macOS, Vulkan elsewhere) |
+| `LMB_DISABLE_WEBGPU=1` | don't look for tinygrad GPUs (CUDA and MPS are still used) |
 | `LMB_KEEP_LD_PRELOAD=1`, `LMB_DROP_LD_PRELOAD=1` | keep or drop `LD_PRELOAD` in the engine's processes (dropped in PRoot by default) |
 | `LMB_WEBKIT_SOFTWARE=1` | software rendering in the WebKitGTK window (the default in PRoot) |
 
@@ -342,7 +350,8 @@ the app found.
 - **The GPU isn't used**: run `language-model-builder probe-gpu`. If you installed the GPU driver
   after the app, run `rm -rf .venv && bash install.sh` so the installer chooses again. On Linux,
   `vulkaninfo --summary` must list your GPU (not `llvmpipe`), and your user needs access to
-  `/dev/dri/renderD*` (usually through the `render` group).
+  `/dev/dri/renderD*` (usually through the `render` group). On an Intel Mac, run `bash install.sh`
+  again: it adds tinygrad, which reaches the GPU through Metal where PyTorch can't.
 - **No window opens, or it stays blank**: `language-model-builder app --window browser` opens the
   app in your default browser instead.
 - **WSL: Edge says it can't reach the page**: WSL's localhost forwarding is off. In
@@ -356,11 +365,14 @@ the app found.
 
 - **On real hardware**: Debian 12 ARM64 in PRoot (Termux) on a Snapdragon phone with an Adreno 840
   GPU: the installer, every chapter, CPU and Vulkan GPU training, and the WebKitGTK window on a
-  Termux:X11 desktop.
+  Termux:X11 desktop. An Intel Mac with Intel Iris Plus Graphics (macOS 26): the installer, the
+  app window, and CPU and Metal GPU training, from pre-training to calibration.
+- **In CI, on every push**: the installer and the unit tests on Ubuntu (x86-64) and on Apple
+  silicon and Intel Macs, in GitHub-hosted virtual machines (`.github/workflows/tests.yml`).
 - **With unit tests that imitate the system**: macOS (folders, memory, GPU choice, window, Finder)
   and WSL (the Windows Downloads folder, File Explorer, the Edge window).
-- **Not yet on real hardware**: macOS (Apple silicon and Intel), Windows with WSL2, x86-64 Ubuntu
-  and Debian, NVIDIA GPUs.
+- **Not yet on real hardware**: Apple silicon Macs, Windows with WSL2, x86-64 Ubuntu and Debian,
+  NVIDIA GPUs.
 
 If you try one of these, please [open an issue](https://github.com/skyv04/language-model-builder-oss/issues)
 with the output of `language-model-builder doctor`, whether it worked or not.
@@ -379,7 +391,7 @@ model_builder/
   training.py        pre-training, SFT and DPO loops; checkpoints, resume, samples, calibration
   model.py           GPT-style decoder (pre-LayerNorm, tied embeddings) in PyTorch
   config.py          model shapes, kept free of PyTorch so the server starts quickly
-  gpu_model.py, gpu_runtime.py   the same model and AdamW in tinygrad on wgpu/Vulkan
+  gpu_model.py, gpu_runtime.py   the same model and AdamW in tinygrad on wgpu (Vulkan, or Metal on macOS)
   tokenizer.py       byte-level BPE (4K/10K/16K) trained on your data, or GPT-2's BPE
   data.py            corpus building and the chat transcript format
   sampling.py        temperature, top-k, top-p and min-p decoding; attention maps
@@ -394,7 +406,7 @@ model_builder/
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -t . -v           # under a minute on a phone
-LMB_TEST_GPU=1 .venv/bin/python -m unittest tests.test_gpu -v     # needs a hardware Vulkan GPU
+LMB_TEST_GPU=1 .venv/bin/python -m unittest tests.test_gpu -v     # needs a GPU (CUDA, Metal or Vulkan)
 .venv/bin/python -m model_builder serve --port 8765 --persist     # engine only
 .venv/bin/python -m model_builder url                             # browser address of the running engine
 ```

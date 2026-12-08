@@ -17,7 +17,9 @@ dependencies = [
     "numpy>=1.26,<2; platform_system == 'Darwin' and platform_machine == 'x86_64'",
     "safetensors>=0.4,<1",
     "tokenizers>=0.19,<1",
-    "pyarrow>=14",
+    # pyarrow 26 refuses to import next to NumPy 1.x, which Intel Macs need for PyTorch 2.2.
+    "pyarrow>=14; platform_system != 'Darwin' or platform_machine != 'x86_64'",
+    "pyarrow>=14,<26; platform_system == 'Darwin' and platform_machine == 'x86_64'",
     # The app window on macOS (the Mac's own WebKit). Linux uses the system's WebKitGTK instead.
     "pywebview>=5; platform_system == 'Darwin'",
 ]
@@ -26,7 +28,7 @@ dependencies = [
 Homepage = "https://github.com/skyv04/language-model-builder-oss"
 
 [project.optional-dependencies]
-# Training on Linux GPUs without CUDA (Adreno, Mali, Intel, AMD, ...) through Vulkan.
+# Training on GPUs PyTorch can't use: Vulkan on Linux (Adreno, Mali, Intel, AMD, ...), Metal on Intel Macs' graphics.
 gpu = ["tinygrad==0.14.0", "wgpu==0.33.0"]
 
 [project.scripts]

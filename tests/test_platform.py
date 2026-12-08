@@ -6,6 +6,7 @@ Run from the repository root:  .venv/bin/python -m unittest tests.test_platform 
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -53,6 +54,52 @@ class MacTests(unittest.TestCase):
                 self.assertEqual(devices.resolve("auto"), "cpu")
                 self.assertEqual(devices.resolve("auto", {"calibrated": True, "auto_device": "mps"}), "mps")
 
+    def test_unavailable_or_failing_mps_uses_native_metal(self) -> None:
+        gpu = {"name": "Intel Iris Plus", "backend": "Metal", "adapter_type": "IntegratedGPU"}
+        for error in (None, RuntimeError("MPS training failed")):
+            with self.subTest(error=error), mock.patch("torch.cuda.is_available", return_value=False), \
+                    mock.patch.object(devices, "_probe_mps", side_effect=[error]), \
+                    mock.patch("model_builder.gpu_model.gpu_available", return_value=gpu), \
+                    mock.patch.dict(os.environ, LMB_DISABLE_WEBGPU="0"):
+                probe = devices.probe_here()
+            self.assertIsNone(probe["mps"])
+            self.assertEqual(probe["webgpu"], gpu)
+            [entry] = devices._gpu_entries(probe)
+            self.assertEqual((entry["id"], entry["label"]), ("webgpu", "GPU (Metal)"))
+            if error is not None:
+                self.assertIn("MPS training failed", probe["errors"]["mps"])
+
+    def test_working_mps_does_not_probe_the_fallback(self) -> None:
+        gpu = {"name": "Apple GPU", "memory": 8 << 30}
+        with mock.patch("torch.cuda.is_available", return_value=False), \
+                mock.patch.object(devices, "_probe_mps", return_value=gpu), \
+                mock.patch("model_builder.gpu_model.gpu_available") as fallback, \
+                mock.patch.dict(os.environ, LMB_DISABLE_WEBGPU="0"):
+            probe = devices.probe_here()
+        self.assertEqual(probe["mps"], gpu)
+        self.assertIsNone(probe["webgpu"])
+        fallback.assert_not_called()
+
+    def test_webgpu_can_be_disabled_for_installation_checks(self) -> None:
+        with mock.patch("torch.cuda.is_available", return_value=False), \
+                mock.patch.object(devices, "_probe_mps", return_value=None), \
+                mock.patch("model_builder.gpu_model.gpu_available") as fallback, \
+                mock.patch.dict(os.environ, LMB_DISABLE_WEBGPU="1"):
+            self.assertIsNone(devices.probe_here()["webgpu"])
+        fallback.assert_not_called()
+
+    def test_calibration_can_select_the_native_metal_fallback(self) -> None:
+        project = projects.create("Native Metal calibration")
+        calibration = {projects.calibration_key(project): {"results": {
+            "cpu": {"step_seconds": 0.8}, "webgpu": {"step_seconds": 0.2},
+        }}}
+        (project.folder / "calibration.json").write_text(json.dumps(calibration), encoding="utf-8")
+        estimates = project.estimates()
+        with mock.patch.object(devices, "available_ids", return_value=["cpu", "webgpu"]):
+            self.assertEqual(devices.resolve("auto"), "cpu")
+            self.assertEqual(devices.resolve("auto", estimates), "webgpu")
+            self.assertEqual(devices.resolve("webgpu"), "webgpu")
+
     def test_chrome_in_applications_opens_without_linux_flags(self) -> None:
         chrome = self.home / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
         chrome.parent.mkdir(parents=True)
@@ -64,6 +111,20 @@ class MacTests(unittest.TestCase):
     def test_links_and_folders_open_with_open(self) -> None:
         [command] = system.opener_commands("/Users/me/Downloads")
         self.assertEqual((Path(command[0]).name, command[1]), ("open", "/Users/me/Downloads"))
+
+
+class GpuDiscoveryTests(unittest.TestCase):
+    def test_linux_keeps_its_existing_vulkan_device_id(self) -> None:
+        gpu = {"name": "Adreno", "backend": "Vulkan", "adapter_type": "IntegratedGPU"}
+        with mock.patch.object(system, "is_macos", return_value=False), \
+                mock.patch("torch.cuda.is_available", return_value=False), \
+                mock.patch("model_builder.gpu_model.gpu_available", return_value=gpu), \
+                mock.patch.dict(os.environ, LMB_DISABLE_WEBGPU="0", LMB_DISABLE_VULKAN="0"):
+            probe = devices.probe_here()
+        self.assertEqual(probe["vulkan"], gpu)
+        self.assertIsNone(probe["webgpu"])
+        [entry] = devices._gpu_entries(probe)
+        self.assertEqual((entry["id"], entry["label"]), ("vulkan", "GPU (Vulkan)"))
 
 
 class WslTests(unittest.TestCase):

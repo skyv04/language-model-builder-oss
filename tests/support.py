@@ -49,7 +49,7 @@ class isolated_environment:
         for variable, name in folders.items():
             values[variable] = os.path.join(self.root, name)
             os.makedirs(values[variable])
-        values.update(LMB_DISABLE_VULKAN="1", OMP_NUM_THREADS=os.environ.get("OMP_NUM_THREADS", "2"))
+        values.update(LMB_DISABLE_WEBGPU="1", OMP_NUM_THREADS=os.environ.get("OMP_NUM_THREADS", "2"))
         self.patcher = mock.patch.dict(os.environ, values)
         self.patcher.start()
         return self

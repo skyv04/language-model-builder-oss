@@ -26,6 +26,7 @@ import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 
 from .data import IGNORE, ChatRows, PreferencePair, TokenStream, encode_chat, encode_preference, pad_rows
+from .devices import WEBGPU_IDS
 from .model import GPT, ModelConfig, learning_rate_at, make_optimizer
 from .sampling import sample_text
 from .tokenizer import TextTokenizer
@@ -43,7 +44,8 @@ SFT_QUESTIONS = [
     "Write one sentence about the ocean.",
     "What should I pack for a picnic?",
 ]
-DEVICE_LABELS = {"cpu": "CPU", "vulkan": "GPU (Vulkan)", "cuda": "GPU (CUDA)", "mps": "GPU (Metal)"}
+DEVICE_LABELS = {"cpu": "CPU", "vulkan": "GPU (Vulkan)", "cuda": "GPU (CUDA)", "mps": "GPU (Metal)",
+                 "webgpu": "GPU (Metal)"}  # webgpu: Metal through tinygrad, on Macs whose GPU MPS can't use
 TORCH_GPUS = ("cuda", "mps")  # GPUs PyTorch trains on directly (NVIDIA CUDA; Apple Metal through MPS)
 
 
@@ -241,7 +243,7 @@ class TorchStepper:
         pass
 
 
-class VulkanStepper:
+class WebGpuStepper:
     """Steps on the GPU through tinygrad; the torch model is refreshed on sync()."""
 
     def __init__(self, model: GPT, optimizer: torch.optim.Optimizer, step: int) -> None:
@@ -264,14 +266,14 @@ class VulkanStepper:
 
 
 def make_stepper(model: GPT, optimizer: torch.optim.Optimizer, device: str, step: int):
-    if device == "vulkan":
-        return VulkanStepper(model, optimizer, step)
+    if device in WEBGPU_IDS:
+        return WebGpuStepper(model, optimizer, step)
     return TorchStepper(model, optimizer, device)
 
 
 def warmup_steps(device: str) -> int:
     """Steps after a (re)start that compile kernels or warm caches, so they say nothing about speed."""
-    return 2 if device == "vulkan" else 1
+    return 2 if device in WEBGPU_IDS else 1
 
 
 # ---------- the shared training loop ----------
@@ -333,12 +335,12 @@ def train_loop(
         step, tokens_seen, elapsed = 0, 0, 0.0
         files.keep_until(-1)
     model.to(torch_device(device))
-    if device != "vulkan":
+    if device not in WEBGPU_IDS:
         optimizer_to(optimizer, device)
     if plan.steps is not None and step >= plan.steps:
         return "complete"
 
-    files.phase("train", f"Starting on {DEVICE_LABELS.get(device, device)}…" if device != "vulkan" else "Compiling GPU kernels (first run can take a few minutes)…")
+    files.phase("train", f"Starting on {DEVICE_LABELS.get(device, device)}…" if device not in WEBGPU_IDS else "Compiling GPU kernels (first run can take a few minutes)…")
     stepper = make_stepper(model, optimizer, device, step)
     last = {"loss": resume.get("loss") if resume else None, "val_loss": resume.get("val_loss") if resume else None,
             "lr": None, "tok_per_s": resume.get("tok_per_s") if resume else None}
@@ -460,7 +462,7 @@ def finetune(project, tokenizer: TextTokenizer, device: str, files: RunFiles, st
         raise TrainingError("Fine-tuning needs a pre-training checkpoint.")
     config = ModelConfig.from_dict(base_info["config"])
     plan = LoopPlan.from_recipe("sft", project.data["recipes"]["sft"])
-    fixed = device == "vulkan"  # one compiled shape on the GPU
+    fixed = device in WEBGPU_IDS  # one compiled shape on the GPU
     train = ChatRows(folder, "train", config.context, tokenizer.eot_id, seed=int(time.time()) & 0xFFFF)
     val_rows = ChatRows(folder, "val", config.context, tokenizer.eot_id) if (folder / "val_offsets.npy").exists() else None
     eval_batches = val_rows.fixed_batches(plan.batch_size, min(EVAL_BATCHES, max(1, len(val_rows) // plan.batch_size)), fixed) if val_rows else []
@@ -595,7 +597,7 @@ def time_device(config: ModelConfig, batch: int, device: str, stop: threading.Ev
         for index in range(warmup_steps(device)):
             if stop.is_set():
                 raise StopRequested()
-            report("Compiling GPU kernels (first run only)…" if device == "vulkan" and index == 0 else f"Warming up the {DEVICE_LABELS[device]}…")
+            report("Compiling GPU kernels (first run only)…" if device in WEBGPU_IDS and index == 0 else f"Warming up the {DEVICE_LABELS[device]}…")
             stepper.train_step(x, y, 1e-4)
         times = []
         started = time.monotonic()

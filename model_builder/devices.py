@@ -1,4 +1,4 @@
-"""Compute devices: the CPU always; a GPU through CUDA or Metal (PyTorch) or Vulkan (tinygrad + wgpu-native).
+"""Compute devices: the CPU always; a GPU through CUDA or Metal (PyTorch), or Vulkan or Metal (tinygrad + wgpu-native).
 
 GPU drivers can crash or hang while being probed, so the probe runs in a short-lived
 subprocess (`python -m model_builder probe-gpu --json`) and its answer is cached.
@@ -21,6 +21,8 @@ from . import paths, system
 
 PROBE_TIMEOUT = 90
 CACHE_SECONDS = 7 * 24 * 3600
+DEVICE_IDS = ("cpu", "vulkan", "cuda", "mps", "webgpu")
+WEBGPU_IDS = ("vulkan", "webgpu")  # tinygrad + wgpu: Vulkan on Linux; Metal ("webgpu") on Macs whose GPU MPS can't use
 _lock = threading.Lock()
 _gpus: list[dict] | None = None
 _probing = False
@@ -139,7 +141,7 @@ def _probe_mps(torch) -> dict | None:
 
 def probe_here() -> dict:
     """Detect GPUs in this process (used by the probe subprocess)."""
-    result: dict = {"cuda": None, "mps": None, "vulkan": None, "errors": {}}
+    result: dict = {"cuda": None, "mps": None, "vulkan": None, "webgpu": None, "errors": {}}
     try:
         import torch
 
@@ -155,13 +157,17 @@ def probe_here() -> dict:
             result["mps"] = _probe_mps(torch)
         except Exception as error:  # noqa: BLE001
             result["errors"]["mps"] = str(error)[:200]
-    elif os.environ.get("LMB_DISABLE_VULKAN") != "1":
+    fallback = "webgpu" if system.is_macos() else "vulkan"
+    disabled = os.environ.get("LMB_DISABLE_WEBGPU") == "1" or (
+        fallback == "vulkan" and os.environ.get("LMB_DISABLE_VULKAN") == "1"
+    )
+    if result["mps"] is None and not disabled:
         try:
             from .gpu_model import gpu_available
 
-            result["vulkan"] = gpu_available()
+            result[fallback] = gpu_available()
         except Exception as error:  # noqa: BLE001
-            result["errors"]["vulkan"] = str(error)[:200]
+            result["errors"][fallback] = str(error)[:200]
     return result
 
 
@@ -176,10 +182,11 @@ def _gpu_entries(probe: dict) -> list[dict]:
         memory = f"{mps['memory'] / 2**30:.0f} GB shared · " if mps.get("memory") else ""
         entries.append({"id": "mps", "kind": "gpu", "name": mps.get("name") or "Apple GPU", "label": "GPU (Metal)",
                         "detail": f"{memory}PyTorch MPS"})
-    if probe.get("vulkan"):
-        vulkan = probe["vulkan"]
-        entries.append({"id": "vulkan", "kind": "gpu", "name": vulkan.get("name") or "GPU", "label": "GPU (Vulkan)",
-                        "detail": f"{vulkan.get('backend', 'Vulkan')} · tinygrad + wgpu"})
+    for device_id in WEBGPU_IDS:
+        if gpu := probe.get(device_id):
+            backend = gpu.get("backend") or ("Vulkan" if device_id == "vulkan" else "Metal")
+            entries.append({"id": device_id, "kind": "gpu", "name": gpu.get("name") or "GPU",
+                            "label": f"GPU ({backend})", "detail": f"{backend} · tinygrad + wgpu"})
     return entries
 
 
@@ -298,7 +305,7 @@ def available_ids() -> list[str]:
 
 
 def resolve(setting: str, estimates: dict | None = None) -> str:
-    """The device a job should use for a device setting ("auto", "cpu", "vulkan", "cuda", "mps")."""
+    """The device a job should use for "auto" or an explicit device ID."""
     ids = available_ids()
     if setting in ids:
         return setting

@@ -164,7 +164,7 @@ export const guides = {
 <h3>Things to watch</h3>
 <ul>
 <li>With only a few pairs, the model can latch onto accidents such as answer length. Vary your questions and vote consistently.</li>
-<li>Tuning runs on the CPU, a CUDA GPU or a Mac's GPU through Metal. When a Vulkan GPU is selected, it uses the CPU instead.</li>
+<li>Tuning runs on the CPU, a CUDA GPU or a Mac's GPU through Metal. When a Vulkan GPU, or the Intel graphics in an Intel Mac, is selected, it uses the CPU instead.</li>
 <li><strong>Pause</strong> saves a checkpoint, and <strong>Resume tuning</strong> continues from it. The fine-tuned model is never changed.</li>
 <li><strong>Clear</strong> under <strong>Banked pairs</strong> deletes your votes but keeps any tuning checkpoints.</li>
 <li>Compare <strong>SFT</strong> and <strong>DPO</strong> side by side on the Chat page.</li>
