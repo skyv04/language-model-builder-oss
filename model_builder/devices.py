@@ -267,7 +267,7 @@ def gpus(wait: bool = False) -> list[dict]:
 
 
 def refresh(on_change: Callable[[], None] | None = None, background: bool = False) -> None:
-    """Re-probe GPUs (optionally in a thread) and call on_change if the list changed."""
+    """Re-probe GPUs (optionally in a thread), then call on_change once probing has finished."""
     global _probing
 
     def work() -> None:
@@ -275,12 +275,11 @@ def refresh(on_change: Callable[[], None] | None = None, background: bool = Fals
         try:
             entries = run_probe()
             with _lock:
-                changed = entries != _gpus
                 _gpus = entries
-            if changed and on_change:
-                on_change()
         finally:
             _probing = False
+            if on_change:
+                on_change()  # even with the same GPUs: pages show "Looking for a GPU…" until probing ends
 
     with _lock:
         if _probing:

@@ -126,6 +126,13 @@ class GpuDiscoveryTests(unittest.TestCase):
         [entry] = devices._gpu_entries(probe)
         self.assertEqual((entry["id"], entry["label"]), ("vulkan", "GPU (Vulkan)"))
 
+    def test_the_end_of_every_probe_is_announced(self) -> None:
+        found = [{"id": "webgpu", "kind": "gpu", "name": "GPU", "label": "GPU (Metal)", "detail": ""}]
+        seen = []
+        with mock.patch.object(devices, "run_probe", return_value=found), mock.patch.object(devices, "_gpus", list(found)):
+            devices.refresh(lambda: seen.append(devices.probing()))
+        self.assertEqual(seen, [False])  # announced although the GPUs did not change, after probing ended
+
 
 class WslTests(unittest.TestCase):
     def setUp(self) -> None:
